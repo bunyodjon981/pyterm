@@ -20,6 +20,7 @@ jobs:
           distribution: "temurin"
 
       - name: Set up Python 3.11 (for Chaquopy)
+        id: setup-python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -59,7 +60,12 @@ jobs:
         run: chmod +x gradlew
 
       - name: Build Debug APK
-        run: ./gradlew assembleDebug --no-daemon
+        env:
+          CHAQUOPY_BUILD_PYTHON: ${{ steps.setup-python.outputs.python-path }}
+        run: |
+          echo "Using Python for Chaquopy: $CHAQUOPY_BUILD_PYTHON"
+          "$CHAQUOPY_BUILD_PYTHON" --version
+          ./gradlew assembleDebug --no-daemon
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
