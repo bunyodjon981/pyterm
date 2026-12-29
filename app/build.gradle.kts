@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.io.File
 
 plugins {
   alias(libs.plugins.android.application)
@@ -86,7 +87,17 @@ secrets {
 chaquopy {
   defaultConfig {
     version = "3.11"
-    buildPython("/usr/bin/python3")
+    val chaquopyPython = providers.environmentVariable("CHAQUOPY_BUILD_PYTHON")
+      .orNull
+      ?.takeIf { it.isNotBlank() }
+      ?: providers.environmentVariable("PATH").orNull
+        ?.split(File.pathSeparator)
+        ?.asSequence()
+        ?.map { File(it, "python3.11") }
+        ?.firstOrNull { it.isFile && it.canExecute() }
+        ?.absolutePath
+      ?: "/usr/bin/python3"
+    buildPython(chaquopyPython)
     pip {
       install("requests")
       install("pyTelegramBotAPI")

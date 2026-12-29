@@ -20,4 +20,5 @@ debug.keystore
 *-debug.log
 app/src/main/assets/token/token
 app/src/main/assets/smtp/smtp
+public/assets/aistudio/
 
