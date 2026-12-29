@@ -1,0 +1,2 @@
+# Optional local PyPI API token file (ignored by git so GitHub never blocks pushes).
+# For GitHub Actions / APK builds, set PYPI_API_TOKEN in Secrets / .env instead.

@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">PyTerm</string>
+    <string name="preview_activity_title">HTML Ko‘rish</string>
+    <string name="bot_channel_name">Faol Python jarayonlar</string>
+    <string name="bot_channel_desc">Orqa fonda 24/7 ishlayotgan Telegram botlar va serverlar bildirishnomasi</string>
+    <string name="action_stop">To‘xtatish</string>
+    <string name="action_open">Ochish</string>
+</resources>

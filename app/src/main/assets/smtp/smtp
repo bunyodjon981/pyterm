@@ -1,0 +1,13 @@
+# PyTerm Mail Sozlamalari
+# O'zingizning qiymatlaringizni quyidagi qatorlarga yozing:
+# SMTP_HOST=smtp.gmail.com
+# SMTP_PORT=465
+# SENDER_EMAIL=sizning_email@gmail.com
+# SENDER_PASSWORD=xxxx_16_xonali_app_password
+# DEFAULT_SENDER_NAME=PyTerm Cloud
+
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=465
+SENDER_EMAIL=
+SENDER_PASSWORD=
+DEFAULT_SENDER_NAME=PyTerm Cloud

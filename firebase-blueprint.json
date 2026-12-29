@@ -1,0 +1,66 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "User Account",
+      "description": "Authenticated PyTerm user profile and server-controlled Premium subscription state.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the account owner." },
+        "email": { "type": "string", "description": "Verified Google account email." },
+        "displayName": { "type": "string", "description": "User display name." },
+        "photoUrl": { "type": "string", "description": "Optional profile avatar URL." },
+        "role": { "type": "string", "enum": ["user", "admin"], "description": "Role label (admin privileges enforced via verified email or /admins/{uid})." },
+        "premiumActive": { "type": "boolean", "description": "Whether Premium access is active." },
+        "premiumUnlimited": { "type": "boolean", "description": "Whether Premium access never expires." },
+        "premiumExpiresAtMs": { "type": "integer", "description": "UTC epoch milliseconds when Premium expires (0 if free or unlimited)." },
+        "premiumPlanLabel": { "type": "string", "description": "Human-readable plan duration label." },
+        "lastSeenAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last sign-in/sync (written via FieldValue.serverTimestamp())." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Immutable account creation server timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Last modification server timestamp." }
+      },
+      "required": ["userId", "email", "displayName", "role", "premiumActive", "premiumUnlimited", "premiumExpiresAtMs", "premiumPlanLabel", "lastSeenAt", "createdAt", "updatedAt"]
+    },
+    "Announcement": {
+      "title": "Broadcast Announcement",
+      "description": "Admin-authored broadcast notification displayed to all users.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "description": "Short notification title." },
+        "body": { "type": "string", "description": "Announcement body text." },
+        "authorUid": { "type": "string", "description": "Admin UID." },
+        "authorEmail": { "type": "string", "description": "Verified admin email." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Immutable creation server timestamp." }
+      },
+      "required": ["title", "body", "authorUid", "authorEmail", "createdAt"]
+    },
+    "PublishedPackage": {
+      "title": "Published Package",
+      "description": "Record of a Python package created and published via PyTerm Library Creator.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "name": { "type": "string", "description": "Published PyPI package name." },
+        "version": { "type": "string", "description": "Package version." },
+        "summary": { "type": "string", "description": "Short description." },
+        "commands": { "type": "array", "description": "Bound console_script command names (bounded <= 30)." },
+        "fileCount": { "type": "integer", "description": "Number of files packaged." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Immutable publish server timestamp." }
+      },
+      "required": ["userId", "name", "version", "summary", "commands", "fileCount", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "User profiles and admin-managed Premium subscriptions."
+    },
+    "/announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/Announcement" },
+      "description": "Admin broadcast notifications delivered to signed-in clients."
+    },
+    "/publishedPackages/{packageId}": {
+      "schema": { "$ref": "#/entities/PublishedPackage" },
+      "description": "Records of user-published PyPI packages."
+    }
+  }
+}

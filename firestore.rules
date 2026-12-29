@@ -1,0 +1,156 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Verified admin check: requires verified Google Sign-In email matching the owner email
+    function isAdmin() {
+      return isSignedIn() &&
+        request.auth.token.email == 'bunyodjonumaraliyev7@gmail.com' &&
+        request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidUserAccount(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        (!('photoUrl' in data) || data.photoUrl == null || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
+        data.role in ['user', 'admin'] &&
+        data.premiumActive is bool &&
+        data.premiumUnlimited is bool &&
+        data.premiumExpiresAtMs is int && data.premiumExpiresAtMs >= 0 && data.premiumExpiresAtMs <= 4102444800000 &&
+        data.premiumPlanLabel is string && data.premiumPlanLabel.size() >= 1 && data.premiumPlanLabel.size() <= 60 &&
+        isValidTimestamp(data.lastSeenAt) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAnnouncement(data) {
+      return data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
+        data.body is string && data.body.size() >= 1 && data.body.size() <= 1000 &&
+        data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
+        data.authorEmail is string && data.authorEmail.size() >= 3 && data.authorEmail.size() <= 160 &&
+        isValidTimestamp(data.createdAt);
+    }
+
+    function isValidPublishedPackage(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.version is string && data.version.size() >= 1 && data.version.size() <= 40 &&
+        data.summary is string && data.summary.size() <= 300 &&
+        data.commands is list && data.commands.size() <= 30 && (data.commands.size() == 0 || data.commands[0] is string) &&
+        data.fileCount is int && data.fileCount >= 0 && data.fileCount <= 500 &&
+        isValidTimestamp(data.createdAt);
+    }
+
+    // Users collection: PII isolated to owner or verified admin; Premium writable only by admin (or owner auto-expiring elapsed timer)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isValidId(userId) &&
+        isSignedIn() &&
+        isOwner(userId) &&
+        incoming().keys().hasAll(['userId', 'email', 'displayName', 'role', 'premiumActive', 'premiumUnlimited', 'premiumExpiresAtMs', 'premiumPlanLabel', 'lastSeenAt', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'email', 'displayName', 'photoUrl', 'role', 'premiumActive', 'premiumUnlimited', 'premiumExpiresAtMs', 'premiumPlanLabel', 'lastSeenAt', 'createdAt', 'updatedAt']) &&
+        incoming().userId == request.auth.uid &&
+        incoming().email == request.auth.token.email &&
+        isValidUserAccount(incoming()) &&
+        (
+          isAdmin() || (
+            incoming().role == 'user' &&
+            incoming().premiumActive == false &&
+            incoming().premiumUnlimited == false &&
+            incoming().premiumExpiresAtMs == 0
+          )
+        );
+
+      allow update: if isValidId(userId) &&
+        isSignedIn() &&
+        isValidUserAccount(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().keys().hasOnly(['userId', 'email', 'displayName', 'photoUrl', 'role', 'premiumActive', 'premiumUnlimited', 'premiumExpiresAtMs', 'premiumPlanLabel', 'lastSeenAt', 'createdAt', 'updatedAt']) &&
+        (
+          // Tier 1: Verified admin can update subscription status and metadata
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'role', 'premiumActive', 'premiumUnlimited', 'premiumExpiresAtMs', 'premiumPlanLabel', 'lastSeenAt', 'updatedAt'])) ||
+          // Tier 2: Owner updates profile/presence only (cannot self-grant Premium or Admin role)
+          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'lastSeenAt', 'updatedAt'])) ||
+          // Tier 3: Owner automatically clears Premium on server ONLY after verified expiration timestamp has elapsed
+          (isOwner(userId) &&
+            existing().premiumActive == true &&
+            existing().premiumUnlimited == false &&
+            existing().premiumExpiresAtMs > 0 &&
+            request.time.toMillis() >= existing().premiumExpiresAtMs &&
+            incoming().premiumActive == false &&
+            incoming().premiumUnlimited == false &&
+            incoming().premiumExpiresAtMs == 0 &&
+            incoming().premiumPlanLabel == 'Bepul' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['premiumActive', 'premiumUnlimited', 'premiumExpiresAtMs', 'premiumPlanLabel', 'updatedAt']))
+        );
+
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // Broadcast announcements: readable by signed-in users, authored/deleted only by verified admin
+    match /announcements/{announcementId} {
+      allow get: if isValidId(announcementId) && isSignedIn();
+      allow list: if isSignedIn();
+
+      allow create: if isValidId(announcementId) &&
+        isAdmin() &&
+        incoming().keys().hasAll(['title', 'body', 'authorUid', 'authorEmail', 'createdAt']) &&
+        incoming().keys().hasOnly(['title', 'body', 'authorUid', 'authorEmail', 'createdAt']) &&
+        incoming().authorUid == request.auth.uid &&
+        incoming().authorEmail == request.auth.token.email &&
+        isValidAnnouncement(incoming());
+
+      allow update: if false;
+      allow delete: if isValidId(announcementId) && isAdmin();
+    }
+
+    // Published PyPI package metadata: owner-scoped reads/writes + admin oversight
+    match /publishedPackages/{packageId} {
+      allow get: if isValidId(packageId) && (isAdmin() || (isSignedIn() && existing().userId == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+
+      allow create: if isValidId(packageId) &&
+        isSignedIn() &&
+        incoming().keys().hasAll(['userId', 'name', 'version', 'summary', 'commands', 'fileCount', 'createdAt']) &&
+        incoming().keys().hasOnly(['userId', 'name', 'version', 'summary', 'commands', 'fileCount', 'createdAt']) &&
+        incoming().userId == request.auth.uid &&
+        isValidPublishedPackage(incoming());
+
+      allow update: if false;
+      allow delete: if isValidId(packageId) && (isAdmin() || (isSignedIn() && existing().userId == request.auth.uid));
+    }
+  }
+}
