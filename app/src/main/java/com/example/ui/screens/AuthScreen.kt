@@ -381,6 +381,7 @@ fun AuthScreen(
     // Shown ONLY when Google Sign-In actually fails due to signing/SHA configuration mismatch
     if (showConfigErrorDialog) {
         val signingInfo = remember { AuthHelper.getApkSigningFingerprints(context) }
+        val shaChanged = remember { AuthHelper.isApkShaMismatch(context) }
         AlertDialog(
             onDismissRequest = onDismissConfigError,
             containerColor = ObsidianSurface,
@@ -388,12 +389,19 @@ fun AuthScreen(
                 Icon(Icons.Filled.Fingerprint, contentDescription = null, tint = AmberPython)
             },
             title = {
-                Text("APK imzosini ulash kerak", color = TextPrimary)
+                Text(
+                    if (shaChanged) "APK imzosi (SHA) o‘zgargan" else "APK imzosini tekshiring",
+                    color = TextPrimary,
+                )
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "Ushbu APK Google hisobga ulanmadi. Firebase sozlamalariga quyidagi kalitlarni qo‘shib almashtiring — shundan so‘ng to‘g‘ridan-to‘g‘ri ishlaydi:",
+                        if (shaChanged) {
+                            "Ushbu APK boshqa kalit bilan yig‘ilgan (SHA-1 o‘zgargan). Google orqali kirish ishlashi uchun quyidagi yangi kalitlarni Firebase Console ga qo‘shing:"
+                        } else {
+                            "Ushbu APK Google hisobga ulanmadi. Firebase sozlamalariga quyidagi kalitlar qo‘shilganini tekshiring:"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary,
                     )

@@ -32,11 +32,18 @@ import java.security.MessageDigest
 object AuthHelper {
     const val ADMIN_EMAIL = "bunyodjonumaraliyev7@gmail.com"
     const val TELEGRAM_USERNAME = "bunyodjon09"
+    private const val REGISTERED_SHA1_HEX = "f55fdd51fc2a9664db9ccf30a8bcc1f762d35c44"
     private const val TAG = "AuthHelper"
 
     fun isVerifiedAdmin(user: FirebaseUser?): Boolean {
         if (user == null) return false
         return user.isEmailVerified && user.email?.equals(ADMIN_EMAIL, ignoreCase = true) == true
+    }
+
+    fun isApkShaMismatch(context: Context): Boolean {
+        val liveSha1 = getApkSigningFingerprints(context).sha1.replace(":", "").lowercase()
+        if (liveSha1.isBlank() || liveSha1 == "topilmadi") return false
+        return liveSha1 != REGISTERED_SHA1_HEX
     }
 
     tailrec fun Context?.findActivity(): Activity? = when (this) {
@@ -116,36 +123,61 @@ object AuthHelper {
             Result.success(user)
         } catch (e: GetCredentialCancellationException) {
             Log.w(TAG, "Google Sign-In cancelled/config mismatch: ${e.message}")
+            val shaMismatch = isApkShaMismatch(context)
             val cancelledByConfig = e.message?.contains("cancel", ignoreCase = true) == false
             Result.failure(
                 AuthConfigException(
-                    if (cancelledByConfig) {
-                        "Google orqali kirish ulanmadi. Ushbu APK imzosi mos emas bo‘lishi mumkin."
-                    } else {
-                        "Kirish bekor qilindi"
+                    when {
+                        shaMismatch -> "Ushbu APK imzosi (SHA-1) o‘zgargan! Google orqali kirish uchun yangi kalitlarni Firebase sozlamalariga qo‘shing."
+                        cancelledByConfig -> "Google orqali kirish ulanmadi. Ushbu APK imzosi mos emas bo‘lishi mumkin."
+                        else -> "Kirish bekor qilindi"
                     },
-                    isConfigError = cancelledByConfig,
+                    isConfigError = shaMismatch || cancelledByConfig,
                 ),
             )
         } catch (ce: CancellationException) {
             throw ce
-        } catch (e: GetCredentialException) {
-            Log.e(TAG, "Google Sign-In failed", e)
+        } catch (e: NoCredentialException) {
+            Log.w(TAG, "No Google credential: ${e.message}")
+            val shaMismatch = isApkShaMismatch(context)
             Result.failure(
                 AuthConfigException(
-                    "Google orqali ulanib bo‘lmadi. APK SHA-1 / SHA-256 kalitlarini tekshiring.",
+                    if (shaMismatch) {
+                        "Ushbu APK imzosi (SHA-1) o‘zgargan! Google orqali kirish uchun yangi kalitlarni Firebase sozlamalariga qo‘shing."
+                    } else {
+                        "Qurilmada Google hisobi topilmadi. Sozlamalardan Google akkaunt qo‘shing."
+                    },
+                    isConfigError = shaMismatch,
+                ),
+            )
+        } catch (e: GetCredentialException) {
+            Log.e(TAG, "Google Sign-In failed", e)
+            val shaMismatch = isApkShaMismatch(context)
+            Result.failure(
+                AuthConfigException(
+                    if (shaMismatch) {
+                        "Ushbu APK imzosi (SHA-1) o‘zgargan! Google orqali kirish uchun yangi kalitlarni Firebase sozlamalariga qo‘shing."
+                    } else {
+                        "Google orqali ulanib bo‘lmadi. APK SHA-1 / SHA-256 kalitlarini tekshiring."
+                    },
                     isConfigError = true,
                 ),
             )
         } catch (e: Exception) {
             Log.e(TAG, "Firebase auth failed", e)
             val msg = e.message.orEmpty()
-            val looksLikeConfig = msg.contains("DEVELOPER_ERROR", ignoreCase = true) ||
+            val shaMismatch = isApkShaMismatch(context)
+            val looksLikeConfig = shaMismatch ||
+                msg.contains("DEVELOPER_ERROR", ignoreCase = true) ||
                 msg.contains("10:", ignoreCase = true) ||
                 msg.contains("12500", ignoreCase = true)
             Result.failure(
                 AuthConfigException(
-                    "Kirish xatosi: ${e.message ?: "ulanib bo‘lmadi"}",
+                    if (shaMismatch) {
+                        "Ushbu APK imzosi (SHA-1) o‘zgargan! Google orqali kirish uchun yangi kalitlarni Firebase sozlamalariga qo‘shing."
+                    } else {
+                        "Kirish xatosi: ${e.message ?: "ulanib bo‘lmadi"}"
+                    },
                     isConfigError = looksLikeConfig,
                 ),
             )

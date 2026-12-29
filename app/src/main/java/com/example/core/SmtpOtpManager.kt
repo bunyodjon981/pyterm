@@ -8,11 +8,20 @@ import java.io.BufferedWriter
 import java.io.File
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
+import java.net.ConnectException
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.text.SimpleDateFormat
 import java.util.Base64
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import java.util.UUID
+import javax.net.ssl.SSLException
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
@@ -35,10 +44,13 @@ data class LocalEmailSession(
     val verifiedAtMs: Long,
 )
 
+private class SmtpAuthException(message: String) : Exception(message)
+
 /**
  * Reads user-supplied SMTP credentials from device-local workspace/smtp/smtp (never bundled in APK),
- * sends real 6-digit verification codes via TLS SMTP (465 SSL or 587 STARTTLS), and verifies codes
- * using constant-time SHA-256 comparison with expiry and attempt limits.
+ * assets/smtp/smtp, or BuildConfig (GitHub Actions Secrets). Sends real 6-digit verification codes
+ * via TLS SMTP (465 SSL or 587 STARTTLS with automatic fallback) and verifies codes using
+ * constant-time SHA-256 comparison with expiry and attempt limits.
  *
  * Note: A local email session unlocks the offline IDE only; Cloud Firestore, Premium, and Admin
  * remain strictly gated behind verified Google Sign-In.
@@ -72,11 +84,11 @@ class SmtpOtpManager(
         val assetCfg = parseConfigLines(assetLines)
         if (assetCfg.isConfigured) return assetCfg
         return SmtpConfig(
-            host = com.example.BuildConfig.SMTP_HOST.trim().ifBlank { "smtp.gmail.com" },
-            port = com.example.BuildConfig.SMTP_PORT.trim().toIntOrNull()?.takeIf { it in 1..65535 } ?: 465,
+            host = com.example.BuildConfig.SMTP_HOST.trim().takeUnless { it == "UNSET" }.orEmpty().ifBlank { "smtp.gmail.com" },
+            port = normalizeSmtpPort(com.example.BuildConfig.SMTP_PORT.trim().toIntOrNull()),
             senderEmail = com.example.BuildConfig.SMTP_SENDER_EMAIL.trim().takeUnless { it == "UNSET" }.orEmpty(),
             senderPassword = com.example.BuildConfig.SMTP_SENDER_PASSWORD.trim().takeUnless { it == "UNSET" }.orEmpty(),
-            senderName = com.example.BuildConfig.SMTP_SENDER_NAME.trim().ifBlank { "PyTerm Cloud" },
+            senderName = com.example.BuildConfig.SMTP_SENDER_NAME.trim().takeUnless { it == "UNSET" }.orEmpty().ifBlank { "PyTerm Cloud" },
         )
     }
 
@@ -90,18 +102,21 @@ class SmtpOtpManager(
             val value = line.substring(idx + 1).trim().trim('"', '\'')
             map[key] = value
         }
+        val email = map["SENDER_EMAIL"].orEmpty().ifBlank { map["SMTP_SENDER_EMAIL"].orEmpty() }
+        val password = map["SENDER_PASSWORD"].orEmpty().ifBlank { map["SMTP_SENDER_PASSWORD"].orEmpty() }
+        val name = map["DEFAULT_SENDER_NAME"].orEmpty().ifBlank { map["SMTP_SENDER_NAME"].orEmpty() }
         return SmtpConfig(
             host = map["SMTP_HOST"].orEmpty().ifBlank { "smtp.gmail.com" },
-            port = map["SMTP_PORT"]?.toIntOrNull()?.takeIf { it in 1..65535 } ?: 465,
-            senderEmail = map["SENDER_EMAIL"].orEmpty(),
-            senderPassword = map["SENDER_PASSWORD"].orEmpty(),
-            senderName = map["DEFAULT_SENDER_NAME"].orEmpty().ifBlank { "PyTerm Cloud" },
+            port = normalizeSmtpPort(map["SMTP_PORT"]?.toIntOrNull()),
+            senderEmail = email.takeUnless { it == "UNSET" }.orEmpty(),
+            senderPassword = password.takeUnless { it == "UNSET" }.orEmpty(),
+            senderName = name.takeUnless { it == "UNSET" }.orEmpty().ifBlank { "PyTerm Cloud" },
         )
     }
 
     fun saveConfig(config: SmtpConfig): Result<Unit> = runCatching {
         val cleanHost = sanitizeHeader(config.host).ifBlank { "smtp.gmail.com" }
-        val cleanPort = config.port.coerceIn(1, 65535)
+        val cleanPort = normalizeSmtpPort(config.port)
         val cleanEmail = sanitizeHeader(config.senderEmail)
         val cleanPassword = config.senderPassword.replace("\r", "").replace("\n", "").trim()
         val cleanName = sanitizeHeader(config.senderName).ifBlank { "PyTerm Cloud" }
@@ -158,13 +173,15 @@ class SmtpOtpManager(
             }
 
             val code = (100000 + rng.nextInt(900000)).toString()
+            val cleanHost = sanitizeHeader(config.host).ifBlank { "smtp.gmail.com" }
+            val cleanPort = normalizeSmtpPort(config.port)
             val cleanSender = sanitizeHeader(config.senderEmail)
             val cleanName = sanitizeHeader(config.senderName).ifBlank { "PyTerm Cloud" }
             val cleanPassword = config.senderPassword.replace(" ", "").trim()
 
-            sendSmtpEmail(
-                host = sanitizeHeader(config.host),
-                port = config.port,
+            sendSmtpEmailWithFallback(
+                host = cleanHost,
+                preferredPort = cleanPort,
                 username = cleanSender,
                 password = cleanPassword,
                 senderName = cleanName,
@@ -221,6 +238,73 @@ class SmtpOtpManager(
         return Result.success(session)
     }
 
+    private fun buildCandidatePorts(host: String, preferredPort: Int): List<Int> {
+        val ports = linkedSetOf(preferredPort)
+        val isGmail = host.contains("gmail", ignoreCase = true)
+        if (preferredPort == 465) {
+            ports.add(587)
+        } else if (preferredPort == 587) {
+            ports.add(465)
+        } else if (isGmail) {
+            ports.add(465)
+            ports.add(587)
+        }
+        return ports.toList()
+    }
+
+    private fun sendSmtpEmailWithFallback(
+        host: String,
+        preferredPort: Int,
+        username: String,
+        password: String,
+        senderName: String,
+        toEmail: String,
+        subject: String,
+        body: String,
+    ) {
+        val candidates = buildCandidatePorts(host, preferredPort)
+        var lastError: Exception? = null
+        val tried = mutableListOf<Int>()
+
+        for (port in candidates) {
+            tried.add(port)
+            try {
+                sendSmtpEmail(
+                    host = host,
+                    port = port,
+                    username = username,
+                    password = password,
+                    senderName = senderName,
+                    toEmail = toEmail,
+                    subject = subject,
+                    body = body,
+                )
+                return
+            } catch (authEx: SmtpAuthException) {
+                throw authEx
+            } catch (e: Exception) {
+                lastError = e
+                val canRetry = e is SocketTimeoutException ||
+                    e is ConnectException ||
+                    e is SSLException
+                if (!canRetry) break
+            }
+        }
+
+        val friendlyMessage = when (lastError) {
+            is SocketTimeoutException ->
+                "Email serveriga ulanib bo‘lmadi (${tried.joinToString("/")} port javob bermadi). Internet aloqasini tekshirib qayta urinib ko‘ring."
+            is UnknownHostException ->
+                "Email serveri topilmadi. Internet aloqasini tekshiring."
+            is ConnectException ->
+                "Email serveri ulanishni rad etdi (${tried.joinToString("/")} port)."
+            is SSLException ->
+                "Email serveri bilan xavfsiz (TLS/SSL) ulanish o‘rnatilmadi."
+            else -> lastError?.message ?: "Tasdiqlash kodini yuborishda xatolik yuz berdi."
+        }
+        throw IllegalStateException(friendlyMessage, lastError)
+    }
+
     private fun sendSmtpEmail(
         host: String,
         port: Int,
@@ -250,7 +334,7 @@ class SmtpOtpManager(
 
             expectCode(reader, 220)
             sendLine(writer, "EHLO pyterm.local")
-            expectCode(reader, 250)
+            var ehloLines = expectCode(reader, 250)
 
             if (port != 465) {
                 sendLine(writer, "STARTTLS")
@@ -262,16 +346,25 @@ class SmtpOtpManager(
                 reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
                 writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8))
                 sendLine(writer, "EHLO pyterm.local")
-                expectCode(reader, 250)
+                ehloLines = expectCode(reader, 250)
             }
 
             val b64 = Base64.getEncoder()
-            sendLine(writer, "AUTH LOGIN")
-            expectCode(reader, 334)
-            sendLine(writer, b64.encodeToString(username.toByteArray(Charsets.UTF_8)))
-            expectCode(reader, 334)
-            sendLine(writer, b64.encodeToString(password.toByteArray(Charsets.UTF_8)))
-            expectCode(reader, 235)
+            val authLine = ehloLines.firstOrNull { it.uppercase().contains("AUTH") }.orEmpty().uppercase()
+            val usePlainOnly = authLine.contains("PLAIN") && !authLine.contains("LOGIN")
+
+            if (usePlainOnly) {
+                val plainToken = b64.encodeToString("\u0000$username\u0000$password".toByteArray(Charsets.UTF_8))
+                sendLine(writer, "AUTH PLAIN $plainToken")
+                expectCode(reader, 235)
+            } else {
+                sendLine(writer, "AUTH LOGIN")
+                expectCode(reader, 334)
+                sendLine(writer, b64.encodeToString(username.toByteArray(Charsets.UTF_8)))
+                expectCode(reader, 334)
+                sendLine(writer, b64.encodeToString(password.toByteArray(Charsets.UTF_8)))
+                expectCode(reader, 235)
+            }
 
             sendLine(writer, "MAIL FROM:<$username>")
             expectCode(reader, 250)
@@ -281,10 +374,22 @@ class SmtpOtpManager(
             expectCode(reader, 354)
 
             val encodedSubject = "=?UTF-8?B?${b64.encodeToString(subject.toByteArray(Charsets.UTF_8))}?="
+            val fromHeader = if (senderName.all { it.code < 128 }) {
+                "\"$senderName\" <$username>"
+            } else {
+                "=?UTF-8?B?${b64.encodeToString(senderName.toByteArray(Charsets.UTF_8))}?= <$username>"
+            }
+            val dateHeader = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss Z", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("UTC")
+            }.format(Date())
+            val domain = username.substringAfter('@', "pyterm.local")
+            val messageId = "<${UUID.randomUUID()}@$domain>"
             val safeBody = body.replace("\r\n", "\n").replace("\n", "\r\n").replace("\r\n.", "\r\n..")
             val message = buildString {
-                append("From: \"$senderName\" <$username>\r\n")
+                append("From: $fromHeader\r\n")
                 append("To: <$toEmail>\r\n")
+                append("Date: $dateHeader\r\n")
+                append("Message-ID: $messageId\r\n")
                 append("Subject: $encodedSubject\r\n")
                 append("MIME-Version: 1.0\r\n")
                 append("Content-Type: text/plain; charset=UTF-8\r\n")
@@ -297,7 +402,7 @@ class SmtpOtpManager(
             writer.flush()
             expectCode(reader, 250)
 
-            sendLine(writer, "QUIT")
+            runCatching { sendLine(writer, "QUIT") }
         } finally {
             runCatching { socket.close() }
         }
@@ -309,22 +414,24 @@ class SmtpOtpManager(
         writer.flush()
     }
 
-    private fun expectCode(reader: BufferedReader, vararg allowedCodes: Int) {
+    private fun expectCode(reader: BufferedReader, vararg allowedCodes: Int): List<String> {
+        val lines = mutableListOf<String>()
         var lastLine = ""
         while (true) {
             val line = reader.readLine() ?: error("SMTP server javob bermadi.")
+            lines.add(line)
             lastLine = line
             if (line.length >= 4 && line[3] == ' ') break
             if (line.length == 3) break
         }
         val code = lastLine.take(3).toIntOrNull()
         if (code == null || code !in allowedCodes) {
-            val detail = when (code) {
-                534, 535 -> "SMTP login yoki App Password noto‘g‘ri."
-                else -> "SMTP xatosi: $lastLine"
+            when (code) {
+                534, 535 -> throw SmtpAuthException("SMTP login yoki App Password noto‘g‘ri.")
+                else -> error("SMTP xatosi: $lastLine")
             }
-            error(detail)
         }
+        return lines
     }
 
     private fun sanitizeHeader(input: String): String {
@@ -344,7 +451,14 @@ class SmtpOtpManager(
         private const val OTP_TTL_MS = 5L * 60_000L
         private const val RESEND_COOLDOWN_MS = 60_000L
         private const val MAX_ATTEMPTS = 5
-        private const val CONNECT_TIMEOUT_MS = 12_000
+        private const val CONNECT_TIMEOUT_MS = 8_000
         private const val READ_TIMEOUT_MS = 15_000
+
+        /** Automatically repairs the common 456 -> 465 SMTP port typo and defaults invalid ports to 465. */
+        fun normalizeSmtpPort(raw: Int?): Int = when {
+            raw == 456 -> 465
+            raw != null && raw in 1..65535 -> raw
+            else -> 465
+        }
     }
 }
