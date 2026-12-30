@@ -21,4 +21,7 @@ debug.keystore
 app/src/main/assets/token/token
 app/src/main/assets/smtp/smtp
 public/assets/aistudio/
+otp-backend/node_modules/
+otp-backend/.env
+.aistudio/
 

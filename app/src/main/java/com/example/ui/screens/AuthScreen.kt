@@ -83,6 +83,8 @@ import com.example.ui.theme.TextSecondary
 fun AuthScreen(
     isSigningIn: Boolean,
     isSendingOtp: Boolean,
+    isVerifyingOtp: Boolean = false,
+    otpBackendConfigured: Boolean = false,
     otpSentToEmail: String?,
     otpCooldownSeconds: Int,
     errorMessage: String?,
@@ -95,7 +97,7 @@ fun AuthScreen(
     onCopyToast: (String) -> Unit,
 ) {
     val context = LocalContext.current
-    var selectedTab by remember { mutableStateOf(0) } // 0 = Google, 1 = Email
+    var selectedTab by remember(otpBackendConfigured) { mutableStateOf(0) } // 0 = Google, 1 = Email OTP (only when backend configured)
     var emailInput by remember { mutableStateOf("") }
     var codeInput by remember { mutableStateOf("") }
 
@@ -155,35 +157,36 @@ fun AuthScreen(
 
             Spacer(Modifier.height(20.dp))
 
-            // Mode switcher: Google vs Email
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = ObsidianSurface,
-                border = BorderStroke(1.dp, ObsidianBorder),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+            // Show dual-mode switcher only when a Custom Token OTP backend is configured
+            if (otpBackendConfigured) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = ObsidianSurface,
+                    border = BorderStroke(1.dp, ObsidianBorder),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    AuthModeButton(
-                        text = "Google",
-                        selected = selectedTab == 0,
-                        modifier = Modifier.weight(1f).testTag("auth_tab_google"),
-                        onClick = { selectedTab = 0 },
-                    )
-                    AuthModeButton(
-                        text = "Email",
-                        selected = selectedTab == 1,
-                        modifier = Modifier.weight(1f).testTag("auth_tab_email"),
-                        onClick = { selectedTab = 1 },
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        AuthModeButton(
+                            text = "Google",
+                            selected = selectedTab == 0,
+                            modifier = Modifier.weight(1f).testTag("auth_tab_google"),
+                            onClick = { selectedTab = 0 },
+                        )
+                        AuthModeButton(
+                            text = "Email (kod)",
+                            selected = selectedTab == 1,
+                            modifier = Modifier.weight(1f).testTag("auth_tab_email"),
+                            onClick = { selectedTab = 1 },
+                        )
+                    }
                 }
+                Spacer(Modifier.height(16.dp))
             }
-
-            Spacer(Modifier.height(16.dp))
 
             AnimatedVisibility(visible = !errorMessage.isNullOrBlank()) {
                 Surface(
@@ -203,8 +206,8 @@ fun AuthScreen(
                 }
             }
 
-            if (selectedTab == 0) {
-                // Google Sign-In card (direct, no verification code)
+            if (!otpBackendConfigured || selectedTab == 0) {
+                // Single unified cloud Email (Google) sign-in card
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = ObsidianSurface,
@@ -215,8 +218,9 @@ fun AuthScreen(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        AuthFeatureRow("To‘g‘ridan-to‘g‘ri kirish (tasdiqlash kodisiz)")
-                        AuthFeatureRow("Bulut sinxronizatsiya, Premium va Admin panel")
+                        AuthFeatureRow("Email (Google) bilan bir bosishda tezkor kirish")
+                        AuthFeatureRow("Foydalanuvchi, email va statistika avtomatik saqlanadi")
+                        AuthFeatureRow("Admin panel, Premium, xabarlar va PyPI to‘liq ishlaydi")
                         AuthFeatureRow("Bir marta kirgandan so‘ng internetsiz ham ochiladi")
 
                         Spacer(Modifier.height(4.dp))
@@ -247,7 +251,7 @@ fun AuthScreen(
                             } else {
                                 Icon(Icons.Filled.AccountCircle, contentDescription = null, modifier = Modifier.size(22.dp))
                                 Spacer(Modifier.width(10.dp))
-                                Text("Google orqali kirish", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                Text("Email (Google) orqali kirish", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                             }
                         }
                     }
@@ -323,7 +327,7 @@ fun AuthScreen(
                             )
                             Button(
                                 onClick = { onVerifyEmailOtp(emailInput, codeInput) },
-                                enabled = codeInput.length == 6,
+                                enabled = codeInput.length == 6 && !isVerifyingOtp,
                                 shape = RoundedCornerShape(14.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = ObsidianBg),
                                 modifier = Modifier
@@ -331,7 +335,13 @@ fun AuthScreen(
                                     .height(52.dp)
                                     .testTag("email_otp_verify_button"),
                             ) {
-                                Text("Tasdiqlash va kirish", fontWeight = FontWeight.Bold)
+                                if (isVerifyingOtp) {
+                                    CircularProgressIndicator(color = ObsidianBg, strokeWidth = 2.5.dp, modifier = Modifier.size(20.dp))
+                                    Spacer(Modifier.width(10.dp))
+                                    Text("Tekshirilmoqda...", fontWeight = FontWeight.Bold)
+                                } else {
+                                    Text("Tasdiqlash va kirish", fontWeight = FontWeight.Bold)
+                                }
                             }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),

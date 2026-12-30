@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Lock
@@ -74,6 +75,7 @@ fun AppDrawerContent(
     onOpenLibraryCreator: () -> Unit,
     onOpenPremium: () -> Unit,
     onOpenAdminPanel: () -> Unit,
+    onLinkGoogle: () -> Unit = {},
     onSignOut: () -> Unit,
 ) {
     ModalDrawerSheet(
@@ -165,6 +167,18 @@ fun AppDrawerContent(
             }
 
             Spacer(Modifier.height(12.dp))
+
+            if (!isGoogleSignedIn) {
+                DrawerMenuItem(
+                    icon = Icons.Filled.AccountCircle,
+                    title = "Google bilan ulash",
+                    subtitle = "Firebase statistika va bulut sinxronizatsiya",
+                    accent = CyanAccent,
+                    testTag = "drawer_link_google",
+                    onClick = onLinkGoogle,
+                )
+                Spacer(Modifier.height(8.dp))
+            }
 
             // Live ticking Premium countdown card
             Surface(

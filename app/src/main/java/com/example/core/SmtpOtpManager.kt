@@ -1,8 +1,18 @@
 package com.example.core
 
 import android.content.Context
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.auth
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.File
@@ -44,20 +54,26 @@ data class LocalEmailSession(
     val verifiedAtMs: Long,
 )
 
+sealed interface EmailVerifyResult {
+    data class CloudAuthenticated(val user: FirebaseUser) : EmailVerifyResult
+    data class LocalVerified(val session: LocalEmailSession) : EmailVerifyResult
+}
+
 private class SmtpAuthException(message: String) : Exception(message)
 
 /**
- * Reads user-supplied SMTP credentials from device-local workspace/smtp/smtp (never bundled in APK),
- * assets/smtp/smtp, or BuildConfig (GitHub Actions Secrets). Sends real 6-digit verification codes
- * via TLS SMTP (465 SSL or 587 STARTTLS with automatic fallback) and verifies codes using
- * constant-time SHA-256 comparison with expiry and attempt limits.
- *
- * Note: A local email session unlocks the offline IDE only; Cloud Firestore, Premium, and Admin
- * remain strictly gated behind verified Google Sign-In.
+ * Supports two real OTP modes:
+ * 1) Cloud Custom Token mode (when BuildConfig.OTP_BACKEND_URL is set): the backend sends the
+ *    real 6-digit SMTP code, verifies it, and returns a Firebase Admin Custom Token so the app
+ *    calls Firebase.auth.signInWithCustomToken(token) — saving the user, email, Premium, and stats
+ *    directly to Firebase Firestore identically to Google Sign-In.
+ * 2) Direct TLS SMTP fallback (when OTP_BACKEND_URL is UNSET): sends real 6-digit codes via
+ *    465 SSL / 587 STARTTLS using workspace/smtp/smtp, assets/smtp/smtp, or BuildConfig.SMTP_*.
  */
 class SmtpOtpManager(
     context: Context,
     private val workspaceManager: WorkspaceManager,
+    private val httpClient: OkHttpClient,
 ) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -68,6 +84,18 @@ class SmtpOtpManager(
     private var pendingExpiresAtMs: Long = 0L
     private var lastSentAtMs: Long = 0L
     private var failedAttempts: Int = 0
+
+    fun getOtpBackendUrl(): String {
+        val raw = com.example.BuildConfig.OTP_BACKEND_URL.trim()
+        if (raw.isBlank() || raw == "UNSET") return ""
+        return raw.trimEnd('/')
+    }
+
+    val isBackendConfigured: Boolean
+        get() {
+            val url = getOtpBackendUrl()
+            return url.startsWith("https://") || url.startsWith("http://")
+        }
 
     fun getSmtpFile(): File = workspaceManager.ensureSmtpFiles()
 
@@ -157,19 +185,28 @@ class SmtpOtpManager(
     }
 
     suspend fun sendVerificationCode(rawEmail: String): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             val targetEmail = sanitizeHeader(rawEmail.trim().lowercase())
             require(isValidEmail(targetEmail)) { "To‘g‘ri email manzilini kiriting." }
-
-            val config = loadConfig()
-            require(config.isConfigured) {
-                "Hozircha tasdiqlash kodini yuborib bo‘lmadi. Keyinroq urinib ko‘ring."
-            }
 
             val now = System.currentTimeMillis()
             val waitMs = RESEND_COOLDOWN_MS - (now - lastSentAtMs)
             require(waitMs <= 0L) {
                 "Qayta yuborish uchun ${(waitMs / 1000L) + 1} soniya kuting."
+            }
+
+            if (isBackendConfigured) {
+                sendOtpViaBackend(targetEmail)
+                pendingEmail = targetEmail
+                pendingExpiresAtMs = now + OTP_TTL_MS
+                lastSentAtMs = now
+                failedAttempts = 0
+                return@withContext Result.success(Unit)
+            }
+
+            val config = loadConfig()
+            require(config.isConfigured) {
+                "Hozircha tasdiqlash kodini yuborib bo‘lmadi. Keyinroq urinib ko‘ring."
             }
 
             val code = (100000 + rng.nextInt(900000)).toString()
@@ -195,6 +232,80 @@ class SmtpOtpManager(
             pendingExpiresAtMs = now + OTP_TTL_MS
             lastSentAtMs = now
             failedAttempts = 0
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun verifyCodeAndSignIn(rawEmail: String, rawCode: String): Result<EmailVerifyResult> = withContext(Dispatchers.IO) {
+        try {
+            val email = rawEmail.trim().lowercase()
+            val code = rawCode.trim()
+            require(isValidEmail(email)) { "To‘g‘ri email manzilini kiriting." }
+            require(Regex("^[0-9]{6}$").matches(code)) { "6 xonali raqam kiriting." }
+
+            if (isBackendConfigured) {
+                val customToken = verifyOtpViaBackend(email, code)
+                val authResult = Firebase.auth.signInWithCustomToken(customToken).await()
+                val user = authResult.user ?: error("Firebase hisobi ochilmadi.")
+                clearSession()
+                return@withContext Result.success(EmailVerifyResult.CloudAuthenticated(user))
+            }
+
+            val localRes = verifyCode(email, code)
+            localRes.map { EmailVerifyResult.LocalVerified(it) }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private fun sendOtpViaBackend(email: String) {
+        val url = "${getOtpBackendUrl()}/sendOtp"
+        val json = JSONObject().put("email", email).toString()
+        val req = Request.Builder()
+            .url(url)
+            .header("Content-Type", "application/json")
+            .header("User-Agent", "PyTerm-Android/1.0")
+            .post(json.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            val bodyStr = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                val msg = runCatching { JSONObject(bodyStr).optString("error") }.getOrDefault("")
+                    .ifBlank { "Kod yuborishda xatolik (HTTP ${resp.code})." }
+                error(msg)
+            }
+        }
+    }
+
+    private fun verifyOtpViaBackend(email: String, code: String): String {
+        val url = "${getOtpBackendUrl()}/verifyOtp"
+        val json = JSONObject()
+            .put("email", email)
+            .put("code", code)
+            .toString()
+        val req = Request.Builder()
+            .url(url)
+            .header("Content-Type", "application/json")
+            .header("User-Agent", "PyTerm-Android/1.0")
+            .post(json.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            val bodyStr = resp.body?.string().orEmpty()
+            val obj = runCatching { JSONObject(bodyStr) }.getOrNull()
+            if (!resp.isSuccessful) {
+                val msg = obj?.optString("error").orEmpty()
+                    .ifBlank { "Kod noto‘g‘ri yoki muddati tugagan (HTTP ${resp.code})." }
+                error(msg)
+            }
+            val token = obj?.optString("customToken").orEmpty()
+            require(token.isNotBlank()) { "Serverdan tasdiqlash tokeni olinmadi." }
+            return token
         }
     }
 

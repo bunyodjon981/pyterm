@@ -140,6 +140,8 @@ private fun PyTermRoot(
             AuthScreen(
                 isSigningIn = cloudState.isSigningIn,
                 isSendingOtp = cloudState.isSendingOtp,
+                isVerifyingOtp = cloudState.isVerifyingOtp,
+                otpBackendConfigured = cloudState.otpBackendConfigured,
                 otpSentToEmail = cloudState.otpSentToEmail,
                 otpCooldownSeconds = cloudState.otpCooldownSeconds,
                 errorMessage = cloudState.authError,
@@ -279,6 +281,9 @@ private fun PyTermApp(
                 },
                 onOpenAdminPanel = {
                     closeMenuAnd { cloudViewModel.openOverlay(OverlayScreen.ADMIN_PANEL) }
+                },
+                onLinkGoogle = {
+                    closeMenuAnd { cloudViewModel.signInWithGoogle(context) }
                 },
                 onSignOut = {
                     closeMenuAnd { cloudViewModel.signOut(context) }

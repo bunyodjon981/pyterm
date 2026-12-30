@@ -35,5 +35,6 @@ class AppContainer(context: Context) {
     val smtpOtpManager: SmtpOtpManager = SmtpOtpManager(
         context = appContext,
         workspaceManager = workspaceManager,
+        httpClient = httpClient,
     )
 }

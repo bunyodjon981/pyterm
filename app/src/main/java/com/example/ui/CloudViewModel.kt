@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.PyTermApplication
 import com.example.core.Announcement
 import com.example.core.AuthHelper
+import com.example.core.EmailVerifyResult
 import com.example.core.LocalEmailSession
 import com.example.core.OverlayScreen
 import com.example.core.PremiumStatus
@@ -37,9 +38,11 @@ data class CloudUiState(
     val currentUser: FirebaseUser? = null,
     val localEmailSession: LocalEmailSession? = null,
     val isSendingOtp: Boolean = false,
+    val isVerifyingOtp: Boolean = false,
     val otpSentToEmail: String? = null,
     val otpCooldownSeconds: Int = 0,
     val smtpConfigured: Boolean = false,
+    val otpBackendConfigured: Boolean = false,
     val userAccount: UserAccount? = null,
     val isAdmin: Boolean = false,
     val overlayScreen: OverlayScreen = OverlayScreen.NONE,
@@ -84,6 +87,7 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
         CloudUiState(
             localEmailSession = smtpOtpManager.loadSession(),
             smtpConfigured = smtpOtpManager.loadConfig().isConfigured,
+            otpBackendConfigured = smtpOtpManager.isBackendConfigured,
         ),
     )
     val state: StateFlow<CloudUiState> = _state.asStateFlow()
@@ -226,21 +230,45 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun verifyEmailOtp(email: String, code: String) {
-        smtpOtpManager.verifyCode(email, code)
-            .onSuccess { session ->
-                _state.update {
-                    it.copy(
-                        localEmailSession = session,
-                        otpSentToEmail = null,
-                        authError = null,
-                        isAdmin = false,
-                    )
+        if (_state.value.isVerifyingOtp) return
+        _state.update { it.copy(isVerifyingOtp = true, authError = null) }
+        viewModelScope.launch {
+            smtpOtpManager.verifyCodeAndSignIn(email, code)
+                .onSuccess { res ->
+                    when (res) {
+                        is EmailVerifyResult.CloudAuthenticated -> {
+                            _state.update {
+                                it.copy(
+                                    isVerifyingOtp = false,
+                                    otpSentToEmail = null,
+                                    authError = null,
+                                )
+                            }
+                            showToast("Email tasdiqlandi va Firebase’ga saqlandi: ${res.user.email.orEmpty()}")
+                        }
+                        is EmailVerifyResult.LocalVerified -> {
+                            _state.update {
+                                it.copy(
+                                    isVerifyingOtp = false,
+                                    localEmailSession = res.session,
+                                    otpSentToEmail = null,
+                                    authError = null,
+                                    isAdmin = false,
+                                )
+                            }
+                            showToast("Email tasdiqlandi: ${res.session.email}")
+                        }
+                    }
                 }
-                showToast("Email tasdiqlandi: ${session.email}")
-            }
-            .onFailure { err ->
-                _state.update { it.copy(authError = err.message ?: "Kod noto‘g‘ri") }
-            }
+                .onFailure { err ->
+                    _state.update {
+                        it.copy(
+                            isVerifyingOtp = false,
+                            authError = err.message ?: "Kod noto‘g‘ri",
+                        )
+                    }
+                }
+        }
     }
 
     fun resetEmailOtpStep() {
